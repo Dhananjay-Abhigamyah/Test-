@@ -1,0 +1,2028 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useMemo, useState } from "react";
+import {
+  parseRows,
+  applyFilters,
+  buildCells,
+  findWhiteSpace,
+  tagRow,
+  type Row,
+  type TrendCell,
+  type Tag,
+  type Filters,
+} from "@/lib/trends";
+
+export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "Honest Trend — Kurta Category, Buyer Judgment Engine" },
+      {
+        name: "description",
+        content:
+          "Triangulate social buzz, marketplace ratings, and store-floor memory to size kurta inventory bets before the sales report lands.",
+      },
+      {
+        property: "og:title",
+        content: "Honest Trend — Buyer Judgment Engine",
+      },
+      {
+        property: "og:description",
+        content:
+          "Trend viability matrix, disagreement view, and white-space detection across 14k+ kurta SKUs.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+      { name: "twitter:title", content: "Honest Trend — Buyer Judgment Engine" },
+      {
+        name: "twitter:description",
+        content:
+          "Trend viability matrix, disagreement view, and white-space detection across 14k+ kurta SKUs.",
+      },
+    ],
+  }),
+  component: Dashboard,
+});
+
+const TAG_STYLE: Record<Tag, { bg: string; text: string; label: string }> = {
+  "Perfect Alignment": {
+    bg: "bg-[color:var(--ht-success)]/10",
+    text: "text-[color:var(--ht-success)]",
+    label: "Perfect Alignment",
+  },
+  "Overhyped Trap": {
+    bg: "bg-[color:var(--ht-risk)]/10",
+    text: "text-[color:var(--ht-risk)]",
+    label: "Overhyped Trap",
+  },
+  "Quiet Champion": {
+    bg: "bg-[color:var(--ht-warning)]/10",
+    text: "text-[color:var(--ht-warning)]",
+    label: "Quiet Champion",
+  },
+  "Unknown Bet": {
+    bg: "bg-[color:var(--ht-accent)]/10",
+    text: "text-[color:var(--ht-accent)]",
+    label: "Unknown Bet",
+  },
+  "Illusion of Demand": {
+    bg: "bg-[color:var(--ht-risk)]/10",
+    text: "text-[color:var(--ht-risk)]",
+    label: "Illusion of Demand",
+  },
+  Steady: { bg: "bg-slate-100", text: "text-slate-500", label: "Steady" },
+  Cold: { bg: "bg-slate-100", text: "text-slate-400", label: "Cold" },
+};
+
+function Dashboard() {
+  const [rows, setRows] = useState<Row[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [filters, setFilters] = useState<Filters>({
+    topShape: "All",
+    fabric: "All",
+    brand: "All",
+    priceMin: 0,
+    priceMax: 10000,
+  });
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [betSize, setBetSize] = useState<"Skip" | "Test" | "Trial" | "Deep">("Test");
+  const [decisions, setDecisions] = useState<Record<string, "Skip" | "Test" | "Trial" | "Deep">>(
+    {},
+  );
+  // Which tags are active on the Viability Matrix (empty = show all)
+  const [activeTags, setActiveTags] = useState<Set<Tag>>(new Set());
+  // Which KPI bucket modal is open
+  const [kpiModal, setKpiModal] = useState<Tag | null>(null);
+  // Top-tile scope modal: trends / brands / skus
+  const [scopeModal, setScopeModal] = useState<"trends" | "brands" | "skus" | null>(null);
+
+  useEffect(() => {
+    fetch("/data/trends.csv")
+      .then((r) => r.text())
+      .then((t) => setRows(parseRows(t)))
+      .catch((e) => setErr(String(e)));
+  }, []);
+
+  const filtered = useMemo(() => (rows ? applyFilters(rows, filters) : []), [rows, filters]);
+  const cells = useMemo(() => buildCells(filtered), [filtered]);
+  const whiteSpace = useMemo(() => findWhiteSpace(cells), [cells]);
+
+  // Tag-scoped views: when the user focuses one or more verdicts on the matrix,
+  // every downstream tile (KPIs, disagreement cards, insight charts, white-space)
+  // narrows to that same slice so data stays coordinated across the dashboard.
+  const tagFilterActive = activeTags.size > 0;
+  const scopedRows = useMemo(
+    () => (tagFilterActive ? filtered.filter((r) => activeTags.has(tagRow(r))) : filtered),
+    [filtered, activeTags, tagFilterActive],
+  );
+  const scopedCells = useMemo(
+    () => (tagFilterActive ? cells.filter((c) => activeTags.has(c.dominantTag)) : cells),
+    [cells, activeTags, tagFilterActive],
+  );
+  const scopedWhiteSpace = useMemo(
+    () => (tagFilterActive ? whiteSpace.filter((c) => activeTags.has(c.dominantTag)) : whiteSpace),
+    [whiteSpace, activeTags, tagFilterActive],
+  );
+
+  const kpis = useMemo(() => {
+    const tagTotals = { Overhyped: 0, Quiet: 0, Perfect: 0, Unknown: 0 };
+    for (const r of scopedRows) {
+      const t = tagRow(r);
+      if (t === "Overhyped Trap") tagTotals.Overhyped++;
+      else if (t === "Quiet Champion") tagTotals.Quiet++;
+      else if (t === "Perfect Alignment") tagTotals.Perfect++;
+      else if (t === "Unknown Bet") tagTotals.Unknown++;
+    }
+    return {
+      ...tagTotals,
+      trends: new Set(scopedRows.map((r) => r.mainTrend).filter(Boolean)).size,
+      brands: new Set(scopedRows.map((r) => r.brand).filter(Boolean)).size,
+      skus: scopedRows.length,
+    };
+  }, [scopedRows]);
+
+  const selected = useMemo(
+    () => scopedCells.find((c) => c.key === selectedKey) ?? scopedCells[0] ?? null,
+    [scopedCells, selectedKey],
+  );
+
+  const shapes = useMemo(
+    () => Array.from(new Set((rows ?? []).map((r) => r.topShape).filter(Boolean))).sort(),
+    [rows],
+  );
+  const fabrics = useMemo(
+    () => Array.from(new Set((rows ?? []).map((r) => r.fabric).filter(Boolean))).sort(),
+    [rows],
+  );
+  const brands = useMemo(
+    () => Array.from(new Set((rows ?? []).map((r) => r.brand).filter(Boolean))).sort(),
+    [rows],
+  );
+
+  const toggleTag = (t: Tag) =>
+    setActiveTags((prev) => {
+      const next = new Set(prev);
+      if (next.has(t)) next.delete(t);
+      else next.add(t);
+      return next;
+    });
+
+  return (
+    <div
+      className="flex min-h-screen font-sans text-[color:var(--ht-navy)]"
+      style={{
+        background:
+          "radial-gradient(1200px 600px at 100% -10%, #fce4ec 0%, transparent 60%), radial-gradient(900px 500px at -10% 110%, #f3e5f5 0%, transparent 55%), linear-gradient(180deg, #fdf2f5 0%, #faf6f7 100%)",
+      }}
+    >
+      <Sidebar
+        shapes={shapes}
+        fabrics={fabrics}
+        brands={brands}
+        filters={filters}
+        setFilters={setFilters}
+        loaded={rows?.length ?? 0}
+      />
+
+      <main className="flex-1 p-8 overflow-y-auto">
+        <Header
+          kpis={kpis}
+          loaded={rows !== null}
+          err={err}
+          onOpenBucket={setKpiModal}
+          onOpenScope={setScopeModal}
+        />
+
+        {tagFilterActive && (
+          <div className="mt-4 flex items-center gap-3 flex-wrap rounded-lg border border-[color:var(--ht-accent)]/30 bg-[color:var(--ht-accent)]/5 px-3 py-2">
+            <span className="text-[10px] font-bold uppercase tracking-widest text-[color:var(--ht-accent)]">
+              Dashboard scoped to
+            </span>
+            {[...activeTags].map((t) => (
+              <span
+                key={t}
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700"
+              >
+                <span
+                  className="size-2 rounded-full"
+                  style={{ background: tagColor(t) }}
+                />
+                {t}
+              </span>
+            ))}
+            <span className="text-[11px] text-slate-500">
+              · {kpis.skus.toLocaleString()} SKUs · {scopedCells.length} cells
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTags(new Set())}
+              className="ml-auto text-[10px] font-bold uppercase tracking-widest text-[color:var(--ht-accent)] hover:underline"
+            >
+              Clear scope
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-12 gap-5 mt-8">
+          {/* Selection & analysis */}
+          <div className="col-span-12 lg:col-span-7">
+            <ViabilityMatrix
+              cells={cells}
+              selectedKey={selected?.key ?? null}
+              onSelect={(k) => setSelectedKey(k)}
+              activeTags={activeTags}
+              onToggleTag={toggleTag}
+              onClearTags={() => setActiveTags(new Set())}
+            />
+          </div>
+          <div className="col-span-12 lg:col-span-5">
+            <SynthesisCard selected={selected} whiteSpace={scopedWhiteSpace} cells={scopedCells} />
+          </div>
+
+          {/* Evidence for the selected cell */}
+          {selected && (
+            <div className="col-span-12">
+              <DrilldownTable cell={selected} />
+            </div>
+          )}
+
+          {/* Commit judgment on the selected cell */}
+          <div className="col-span-12">
+            <DecisionBar
+              selected={selected}
+              betSize={betSize}
+              setBetSize={setBetSize}
+              committed={selected ? decisions[selected.key] : undefined}
+              onCommit={() => {
+                if (selected) setDecisions((d) => ({ ...d, [selected.key]: betSize }));
+              }}
+            />
+          </div>
+
+          {/* Overview insights */}
+          <div className="col-span-12">
+            <DisagreementView
+              cells={scopedCells}
+              selectedKey={selected?.key ?? null}
+              onSelect={(k) => setSelectedKey(k)}
+            />
+          </div>
+
+          <div className="col-span-12">
+            <InsightCharts
+              rows={scopedRows}
+              cells={scopedCells}
+              selectedKey={selected?.key ?? null}
+              onSelectCell={(k: string) => setSelectedKey(k)}
+            />
+          </div>
+        </div>
+      </main>
+
+      {kpiModal && (
+        <BucketModal
+          tag={kpiModal}
+          rows={scopedRows.filter((r) => tagRow(r) === kpiModal)}
+          allRows={scopedRows}
+          onClose={() => setKpiModal(null)}
+        />
+      )}
+
+      {scopeModal && (
+        <ScopeModal kind={scopeModal} rows={scopedRows} onClose={() => setScopeModal(null)} />
+      )}
+    </div>
+  );
+}
+
+function tagColor(t: Tag): string {
+  if (t === "Perfect Alignment") return "var(--ht-success)";
+  if (t === "Overhyped Trap" || t === "Illusion of Demand") return "var(--ht-risk)";
+  if (t === "Quiet Champion") return "var(--ht-warning)";
+  if (t === "Unknown Bet") return "var(--ht-accent)";
+  return "#94a3b8";
+}
+
+// ----------------- Sidebar -----------------
+function Sidebar({
+  shapes,
+  fabrics,
+  brands,
+  filters,
+  setFilters,
+  loaded,
+}: {
+  shapes: string[];
+  fabrics: string[];
+  brands: string[];
+  filters: Filters;
+  setFilters: React.Dispatch<React.SetStateAction<Filters>>;
+  loaded: number;
+}) {
+  // Brand-typical defaults: when a brand is picked, collapse its silhouette/fabric/price
+  // to that brand's actual operating range so the matrix shows like-for-like cells.
+  return (
+    <aside className="w-64 shrink-0 border-r border-[color:var(--ht-border)] bg-[color:var(--ht-surface)] p-6 flex flex-col gap-8">
+      <div className="flex items-start gap-3">
+        <div
+          aria-hidden
+          className="relative h-10 w-10 shrink-0 rounded-xl shadow-sm overflow-hidden"
+          style={{
+            background:
+              "conic-gradient(from 220deg at 50% 50%, var(--ht-accent), var(--ht-warning), var(--ht-risk), var(--ht-navy), var(--ht-accent))",
+          }}
+        >
+          <div className="absolute inset-[3px] rounded-[9px] bg-[color:var(--ht-surface)] flex items-center justify-center">
+            <span className="font-display font-bold text-[15px] text-[color:var(--ht-navy)] tracking-tight">
+              ƒ
+            </span>
+          </div>
+        </div>
+        <div className="leading-tight">
+          <div className="font-display font-bold text-[15px] text-[color:var(--ht-navy)] tracking-tight">
+            FourierLabs
+          </div>
+          <div className="text-[10px] font-semibold tracking-[0.18em] text-[color:var(--ht-accent)] uppercase mt-0.5">
+            Honest Trend
+          </div>
+          <div className="text-[9px] text-slate-400 font-medium tracking-tight uppercase mt-0.5">
+            Buyer Judgment Engine
+          </div>
+        </div>
+      </div>
+
+      <nav className="space-y-7">
+        <div>
+          <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-3 block">
+            Category
+          </label>
+          <div className="text-sm font-medium text-slate-700">
+            Women&apos;s Kurta &amp; Ethnic Sets
+          </div>
+        </div>
+
+        <FilterBlock label="Silhouette">
+          <select
+            className="text-sm bg-slate-50 border border-slate-200 rounded px-2 py-1.5 outline-none focus:border-[color:var(--ht-accent)] w-full"
+            value={filters.topShape}
+            onChange={(e) => setFilters((f) => ({ ...f, topShape: e.target.value }))}
+          >
+            <option value="All">All silhouettes</option>
+            {shapes.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </FilterBlock>
+
+        <FilterBlock label="Fabric">
+          <select
+            className="text-sm bg-slate-50 border border-slate-200 rounded px-2 py-1.5 outline-none focus:border-[color:var(--ht-accent)] w-full"
+            value={filters.fabric}
+            onChange={(e) => setFilters((f) => ({ ...f, fabric: e.target.value }))}
+          >
+            <option value="All">All fabrics</option>
+            {fabrics.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </FilterBlock>
+
+        <FilterBlock label="Typical brand">
+          <select
+            className="text-sm bg-slate-50 border border-slate-200 rounded px-2 py-1.5 outline-none focus:border-[color:var(--ht-accent)] w-full"
+            value={filters.brand}
+            onChange={(e) => setFilters((f) => ({ ...f, brand: e.target.value }))}
+          >
+            <option value="All">All brands</option>
+            {brands.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </select>
+          {filters.brand !== "All" && (
+            <p className="text-[10px] text-slate-400 mt-1.5 leading-tight">
+              Showing only {filters.brand}&apos;s SKUs across silhouettes, fabrics &amp; price.
+            </p>
+          )}
+        </FilterBlock>
+
+
+        <FilterBlock label="Price band (₹)">
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              value={filters.priceMin}
+              onChange={(e) =>
+                setFilters((f) => ({ ...f, priceMin: Number(e.target.value) || 0 }))
+              }
+              className="w-full text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1.5 outline-none focus:border-[color:var(--ht-accent)]"
+            />
+            <span className="text-slate-400 text-xs">–</span>
+            <input
+              type="number"
+              value={filters.priceMax}
+              onChange={(e) =>
+                setFilters((f) => ({ ...f, priceMax: Number(e.target.value) || 0 }))
+              }
+              className="w-full text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1.5 outline-none focus:border-[color:var(--ht-accent)]"
+            />
+          </div>
+        </FilterBlock>
+
+        <div className="pt-4 border-t border-slate-100">
+          <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-3">
+            Reading
+          </div>
+          <ul className="space-y-2 text-[11px] text-slate-500 leading-relaxed">
+            <li>
+              <span className="inline-block size-2 rounded-full bg-[color:var(--ht-success)] mr-2 align-middle" />
+              Perfect Alignment
+            </li>
+            <li>
+              <span className="inline-block size-2 rounded-full bg-[color:var(--ht-risk)] mr-2 align-middle" />
+              Overhyped Trap
+            </li>
+            <li>
+              <span className="inline-block size-2 rounded-full bg-[color:var(--ht-warning)] mr-2 align-middle" />
+              Quiet Champion
+            </li>
+            <li>
+              <span className="inline-block size-2 rounded-full bg-[color:var(--ht-accent)] mr-2 align-middle" />
+              Unknown Bet
+            </li>
+          </ul>
+        </div>
+      </nav>
+
+      <div className="mt-auto">
+        <div className="p-3 bg-[color:var(--ht-navy)] rounded-lg">
+          <div className="text-white text-xs font-medium">
+            {loaded.toLocaleString()} SKUs loaded
+          </div>
+          <div className="w-full bg-white/15 h-1 mt-2 rounded-full overflow-hidden">
+            <div
+              className="bg-[color:var(--ht-accent)] h-full transition-[width] duration-700"
+              style={{ width: loaded ? "100%" : "10%" }}
+            />
+          </div>
+          <div className="text-[10px] text-slate-300 mt-2">Myntra · Ajio · Floor notes</div>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function FilterBlock({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 block">
+        {label}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+// ----------------- Header / KPIs -----------------
+function Header({
+  kpis,
+  loaded,
+  err,
+  onOpenBucket,
+  onOpenScope,
+}: {
+  kpis: { Overhyped: number; Quiet: number; Perfect: number; Unknown: number; trends: number; brands: number; skus: number };
+  loaded: boolean;
+  err: string | null;
+  onOpenBucket: (t: Tag) => void;
+  onOpenScope: (k: "trends" | "brands" | "skus") => void;
+}) {
+  return (
+    <header>
+      <div className="flex justify-between items-end">
+        <div>
+          <div className="text-[10px] font-bold tracking-[0.2em] uppercase text-slate-400 mb-1">
+            Q3 / FY26 · Pre-season buy
+          </div>
+          <h1 className="text-2xl font-display font-bold text-[color:var(--ht-navy)] tracking-tight">
+            Kurta Category — Trend Viability
+          </h1>
+          <p className="text-slate-500 text-sm mt-1 max-w-2xl">
+            Triangulated across Myntra/Ajio ratings, social buzz, and 1,000+ brand-floor notes.
+            Every classification below is computed from the underlying SKU evidence — click any
+            cell to inspect.
+          </p>
+        </div>
+        <div className="text-right">
+          <div className="text-[10px] text-slate-400 uppercase font-bold tracking-tighter">
+            Market Volatility
+          </div>
+          <div className="text-xl font-display font-bold text-[color:var(--ht-risk)] uppercase">
+            {kpis.Overhyped > kpis.Perfect ? "Elevated" : "Moderate"}
+          </div>
+        </div>
+      </div>
+
+      {!loaded && !err && (
+        <div className="mt-6 text-sm text-slate-400">Loading 14,214 SKUs…</div>
+      )}
+      {err && <div className="mt-6 text-sm text-[color:var(--ht-risk)]">Data error: {err}</div>}
+
+      <div className="grid grid-cols-2 md:grid-cols-6 gap-3 mt-6">
+        <KpiTile label="Trends tracked" value={kpis.trends} onClick={() => onOpenScope("trends")} />
+        <KpiTile label="Brands in scope" value={kpis.brands} onClick={() => onOpenScope("brands")} />
+        <KpiTile label="SKUs in scope" value={kpis.skus} onClick={() => onOpenScope("skus")} />
+        <KpiTile label="Overhyped Traps" value={kpis.Overhyped} tone="risk" onClick={() => onOpenBucket("Overhyped Trap")} />
+        <KpiTile label="Quiet Champions" value={kpis.Quiet} tone="warning" onClick={() => onOpenBucket("Quiet Champion")} />
+        <KpiTile label="Unknown Bets" value={kpis.Unknown} tone="accent" onClick={() => onOpenBucket("Unknown Bet")} />
+      </div>
+    </header>
+  );
+}
+
+function KpiTile({
+  label,
+  value,
+  tone,
+  onClick,
+}: {
+  label: string;
+  value: number;
+  tone?: "risk" | "warning" | "accent" | "success";
+  onClick?: () => void;
+}) {
+  const toneCls =
+    tone === "risk"
+      ? "text-[color:var(--ht-risk)]"
+      : tone === "warning"
+        ? "text-[color:var(--ht-warning)]"
+        : tone === "accent"
+          ? "text-[color:var(--ht-accent)]"
+          : tone === "success"
+            ? "text-[color:var(--ht-success)]"
+            : "text-[color:var(--ht-navy)]";
+  const interactive = !!onClick;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={!interactive}
+      className={`text-left bg-white border border-slate-200 rounded-lg px-4 py-3 transition-all ${
+        interactive
+          ? "hover:border-[color:var(--ht-navy)] hover:shadow-md cursor-pointer focus:outline-none focus:ring-2 focus:ring-[color:var(--ht-accent)]/40"
+          : "cursor-default"
+      }`}
+    >
+      <div className="flex items-center justify-between">
+        <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{label}</div>
+        {interactive && (
+          <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">View →</span>
+        )}
+      </div>
+      <div className={`text-2xl font-display font-bold tracking-tight mt-1 ${toneCls}`}>
+        {value.toLocaleString()}
+      </div>
+    </button>
+  );
+}
+
+// ----------------- Viability Matrix (scatter) -----------------
+function ViabilityMatrix({
+  cells,
+  selectedKey,
+  onSelect,
+  activeTags,
+  onToggleTag,
+  onClearTags,
+}: {
+  cells: TrendCell[];
+  selectedKey: string | null;
+  onSelect: (k: string) => void;
+  activeTags: Set<Tag>;
+  onToggleTag: (t: Tag) => void;
+  onClearTags: () => void;
+}) {
+  const filterActive = activeTags.size > 0;
+  // Only plot cells with enough evidence; filter by activeTags if any
+  const plot = cells.filter(
+    (c) => c.totalRatings > 0 && (!filterActive || activeTags.has(c.dominantTag)),
+  );
+  const maxBrands = Math.max(10, ...plot.map((c) => c.uniqueBrands), 10);
+  const minRating = 3.0;
+  const maxRating = 5.0;
+  const maxRatings = Math.max(1, ...plot.map((c) => c.totalRatings));
+
+  const w = 100;
+  const h = 100;
+  const xFor = (c: TrendCell) => (c.uniqueBrands / maxBrands) * w;
+  const yFor = (c: TrendCell) =>
+    h - ((c.weightedRating - minRating) / (maxRating - minRating)) * h;
+  const rFor = (c: TrendCell) => 0.6 + Math.sqrt(c.totalRatings / maxRatings) * 3.2;
+  const colorFor = (c: TrendCell) => {
+    const t = c.dominantTag;
+    if (t === "Perfect Alignment") return "var(--ht-success)";
+    if (t === "Overhyped Trap" || t === "Illusion of Demand") return "var(--ht-risk)";
+    if (t === "Quiet Champion") return "var(--ht-warning)";
+    if (t === "Unknown Bet") return "var(--ht-accent)";
+    if (t === "Cold") return "#cbd5e1";
+    return "#94a3b8";
+  };
+
+  const legendItems: { tag: Tag; color: string; label: string }[] = [
+    { tag: "Perfect Alignment", color: "var(--ht-success)", label: "Perfect Alignment" },
+    { tag: "Overhyped Trap", color: "var(--ht-risk)", label: "Overhyped Trap" },
+    { tag: "Quiet Champion", color: "var(--ht-warning)", label: "Quiet Champion" },
+    { tag: "Unknown Bet", color: "var(--ht-accent)", label: "Unknown Bet" },
+    { tag: "Illusion of Demand", color: "var(--ht-risk)", label: "Illusion of Demand" },
+    { tag: "Steady", color: "#94a3b8", label: "Steady" },
+    { tag: "Cold", color: "#cbd5e1", label: "Cold" },
+  ];
+
+  return (
+    <section className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
+      <div className="flex justify-between items-center mb-4">
+        <div>
+          <h2 className="font-display font-bold text-slate-800">Trend Viability Matrix</h2>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            Each circle is a <em>Shape × Trend × Fabric</em> cell. Size = total reviews.
+          </p>
+        </div>
+        <span className="text-[10px] bg-slate-100 px-2 py-0.5 rounded text-slate-500 font-bold uppercase tracking-wider">
+          {filterActive ? `${plot.length} of ${cells.filter((c) => c.totalRatings > 0).length} cells` : "Saturation × Satisfaction"}
+        </span>
+      </div>
+      <div className="relative">
+        {/* Y-axis label */}
+        <div className="absolute left-0 top-6 bottom-12 w-5 flex items-center justify-center pointer-events-none">
+          <span
+            className="text-[9px] text-slate-400 font-bold tracking-wider whitespace-nowrap"
+            style={{ writingMode: "vertical-rl", transform: "rotate(180deg)" }}
+          >
+            CUSTOMER SATISFACTION ↑
+          </span>
+        </div>
+
+        <div className="ml-5">
+          {/* Top quadrant labels (above chart) */}
+          <div className="flex justify-between px-1 mb-1">
+            <span className="text-[9px] font-bold text-[color:var(--ht-success)] uppercase tracking-wider">
+              ◤ Trial / Invest
+            </span>
+            <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">
+              Monitor ◥
+            </span>
+          </div>
+
+          {/* Chart area */}
+          <div className="relative aspect-[16/7] lg:aspect-[2/1] max-h-[260px] bg-slate-50 border border-slate-100 rounded-lg overflow-hidden">
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full">
+              <line x1="50" y1="0" x2="50" y2="100" stroke="#e2e8f0" strokeWidth="0.2" />
+              <line x1="0" y1="50" x2="100" y2="50" stroke="#e2e8f0" strokeWidth="0.2" />
+              {[25, 75].map((p) => (
+                <g key={p}>
+                  <line x1={p} y1="0" x2={p} y2="100" stroke="#f1f5f9" strokeWidth="0.15" strokeDasharray="0.6 0.6" />
+                  <line x1="0" y1={p} x2="100" y2={p} stroke="#f1f5f9" strokeWidth="0.15" strokeDasharray="0.6 0.6" />
+                </g>
+              ))}
+
+              {plot.map((c) => {
+                const isSel = c.key === selectedKey;
+                return (
+                  <g key={c.key} className="cursor-pointer" onClick={() => onSelect(c.key)}>
+                    <circle
+                      cx={xFor(c)}
+                      cy={yFor(c)}
+                      r={rFor(c) + (isSel ? 0.8 : 0)}
+                      fill={colorFor(c)}
+                      fillOpacity={isSel ? 0.95 : 0.7}
+                      stroke={isSel ? "var(--ht-navy)" : "white"}
+                      strokeWidth={isSel ? 0.5 : 0.3}
+                    />
+                    {isSel && (
+                      <text x={xFor(c)} y={yFor(c) - rFor(c) - 1} fontSize="2" textAnchor="middle" fill="var(--ht-navy)" fontWeight={700}>
+                        {c.mainTrend}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+
+            {plot.length === 0 && (
+              <div className="absolute inset-0 grid place-items-center text-xs text-slate-400">
+                No cells match the selected tags. Clear filters to see all.
+              </div>
+            )}
+          </div>
+
+          {/* Bottom quadrant labels (below chart) */}
+          <div className="flex justify-between px-1 mt-1">
+            <span className="text-[9px] font-bold text-[color:var(--ht-warning)] uppercase tracking-wider">
+              ◣ Investigate
+            </span>
+            <span className="text-[9px] font-bold text-[color:var(--ht-risk)] uppercase tracking-wider">
+              Danger / Avoid ◢
+            </span>
+          </div>
+
+          {/* X-axis label */}
+          <div className="mt-1 text-center">
+            <span className="text-[9px] text-slate-400 font-bold tracking-wider">
+              COMPETITOR SATURATION →
+            </span>
+          </div>
+        </div>
+      </div>
+
+
+      {/* Selectable legend = live filter */}
+      <div className="flex gap-2 mt-4 flex-wrap items-center">
+        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mr-1">
+          Focus:
+        </span>
+        {legendItems.map((l) => {
+          const on = activeTags.has(l.tag);
+          const dim = filterActive && !on;
+          return (
+            <button
+              key={l.tag}
+              type="button"
+              onClick={() => onToggleTag(l.tag)}
+              className={`inline-flex items-center gap-1.5 text-[10px] font-medium border rounded-full px-2.5 py-1 transition-all ${
+                on
+                  ? "border-[color:var(--ht-navy)] bg-slate-100 text-slate-800 shadow-sm"
+                  : dim
+                    ? "border-slate-200 text-slate-400 opacity-60"
+                    : "border-slate-200 text-slate-600 hover:border-slate-400"
+              }`}
+            >
+              <span className="size-2 rounded-full" style={{ background: l.color }} />
+              {l.label}
+            </button>
+          );
+        })}
+        {filterActive && (
+          <button
+            type="button"
+            onClick={onClearTags}
+            className="text-[10px] font-bold uppercase tracking-widest text-[color:var(--ht-accent)] hover:underline ml-1"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// ----------------- Synthesis card -----------------
+function SynthesisCard({
+  selected,
+  whiteSpace,
+  cells,
+}: {
+  selected: TrendCell | null;
+  whiteSpace: TrendCell[];
+  cells: TrendCell[];
+}) {
+  if (!selected) {
+    return (
+      <section className="bg-gradient-to-br from-[color:var(--ht-navy)] to-slate-800 text-white rounded-xl p-6 h-full grid place-items-center text-slate-400 text-sm">
+        Load data to see synthesis.
+      </section>
+    );
+  }
+  const verdict = verdictFor(selected);
+  const confidence = Math.min(
+    99,
+    Math.round(
+      40 +
+        (selected.totalRatings > 0 ? Math.min(40, Math.log10(selected.totalRatings) * 12) : 0) +
+        (selected.skuCount > 5 ? 12 : selected.skuCount * 2),
+    ),
+  );
+  const wsTop = whiteSpace[0];
+  const competitorMed = median(cells.map((c) => c.uniqueBrands));
+  return (
+    <section className="bg-gradient-to-br from-[color:var(--ht-navy)] to-slate-800 text-white rounded-xl p-6 shadow-xl relative overflow-hidden h-full flex flex-col">
+      <div className="absolute top-0 right-0 w-40 h-40 bg-[color:var(--ht-accent)]/25 blur-3xl pointer-events-none" />
+      <div className="flex items-center gap-2 mb-4">
+        <div className="size-2 bg-[color:var(--ht-accent)] rounded-full animate-pulse" />
+        <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-[color:var(--ht-accent)]">
+          Synthesis
+        </span>
+      </div>
+
+      <h3 className="text-lg font-display font-semibold mb-1">{verdict.headline}</h3>
+      <div className="text-[11px] text-slate-400 mb-4">
+        {selected.topShape} · {selected.mainTrend} · {selected.fabric}
+      </div>
+
+      <p className="text-slate-300 text-sm leading-relaxed mb-5 flex-1">{verdict.body}</p>
+
+      {wsTop && wsTop.key !== selected.key && (
+        <div className="mb-5 border border-white/10 rounded-lg p-3 bg-white/5">
+          <div className="text-[9px] font-bold uppercase tracking-widest text-[color:var(--ht-success)] mb-1">
+            White-space alternative
+          </div>
+          <div className="text-sm font-medium">
+            {wsTop.topShape} · {wsTop.mainTrend} · {wsTop.fabric}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            Only {wsTop.uniqueBrands} brands competing · {wsTop.weightedRating.toFixed(2)}★ across{" "}
+            {wsTop.totalRatings.toLocaleString()} reviews
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-2.5 border-t border-white/10 pt-4 text-xs">
+        <Row2 label="Competitor saturation">
+          {selected.uniqueBrands} brands
+          <span className="text-slate-500 ml-1">
+            (cat. median {competitorMed})
+          </span>
+        </Row2>
+        <Row2 label="Weighted rating">
+          {selected.weightedRating ? `${selected.weightedRating.toFixed(2)}★` : "n/a"}
+          <span className="text-slate-500 ml-1">
+            over {selected.totalRatings.toLocaleString()} reviews
+          </span>
+        </Row2>
+        <Row2 label="Confidence">
+          <div className="flex items-center gap-2">
+            <div className="h-1.5 w-16 bg-white/15 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-[color:var(--ht-accent)]"
+                style={{ width: `${confidence}%` }}
+              />
+            </div>
+            <span className="font-mono">{confidence}%</span>
+          </div>
+        </Row2>
+      </div>
+    </section>
+  );
+}
+
+function Row2({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex justify-between items-center gap-3">
+      <span className="text-slate-400 uppercase text-[10px] tracking-widest">{label}</span>
+      <span className="font-medium text-white text-right">{children}</span>
+    </div>
+  );
+}
+
+function verdictFor(c: TrendCell): { headline: string; body: string } {
+  const t = c.dominantTag;
+  const fabric = c.fabric;
+  const trend = c.mainTrend;
+  const rating = c.weightedRating ? c.weightedRating.toFixed(2) : "n/a";
+  const reviews = c.totalRatings.toLocaleString();
+  if (t === "Overhyped Trap") {
+    return {
+      headline: `Pull back on ${trend}`,
+      body: `Buzz is loud but the marketplace is voting ${rating}★ across ${reviews} reviews. The ${fabric} cuts in this cell account for ${c.tagCounts["Overhyped Trap"]} flagged SKUs — likely a returns and markdown trap. Hold any deep buy until fabric quality is re-tested.`,
+    };
+  }
+  if (t === "Quiet Champion") {
+    return {
+      headline: `Restock ${trend} quietly`,
+      body: `Almost no social buzz, but ${reviews} reviews at ${rating}★ tell the real story. Competitors aren't watching. ${c.uniqueBrands} brands present — there is still shelf room before the trend turns red.`,
+    };
+  }
+  if (t === "Perfect Alignment") {
+    return {
+      headline: `Press the bet on ${trend}`,
+      body: `Social and marketplace agree: ${rating}★ across ${reviews} reviews with high buzz. ${c.uniqueBrands} brands competing — size the buy to a defensible share before saturation tips.`,
+    };
+  }
+  if (t === "Unknown Bet") {
+    return {
+      headline: `Test ${trend}, don't commit`,
+      body: `${c.unknownCount} of ${c.skuCount} SKUs have no review history yet, but buzz is high. Place a controlled trial in 6–8 stores and rebuild this view in 4 weeks before resizing.`,
+    };
+  }
+  if (t === "Illusion of Demand") {
+    return {
+      headline: `${trend} is a sales mirage`,
+      body: `${reviews} reviews look impressive, but the ${rating}★ rating reads as classic "looks good in photo, fails on body." Returns will erode the margin. Down-buy or kill.`,
+    };
+  }
+  return {
+    headline: `${trend} — steady, no edge`,
+    body: `${rating}★ across ${reviews} reviews, ${c.uniqueBrands} brands competing. Nothing to chase here. Maintain core depth and reallocate budget to flagged opportunities elsewhere.`,
+  };
+}
+
+function median(arr: number[]) {
+  if (!arr.length) return 0;
+  const s = [...arr].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+}
+
+// ----------------- Disagreement view (card grid) -----------------
+function DisagreementView({
+  cells,
+  selectedKey,
+  onSelect,
+}: {
+  cells: TrendCell[];
+  selectedKey: string | null;
+  onSelect: (k: string) => void;
+}) {
+  // Pick the most interesting cells: at most one per tag, ranked by evidence.
+  const picks: TrendCell[] = [];
+  const want: Tag[] = ["Overhyped Trap", "Quiet Champion", "Perfect Alignment", "Unknown Bet"];
+  for (const t of want) {
+    const c = cells
+      .filter((c) => c.dominantTag === t && c.skuCount >= 2)
+      .sort((a, b) => b.totalRatings + b.skuCount * 50 - (a.totalRatings + a.skuCount * 50))[0];
+    if (c) picks.push(c);
+  }
+  // Fallback: top remaining cells by SKU count
+  if (picks.length < 4) {
+    const filler = cells
+      .filter((c) => !picks.includes(c))
+      .sort((a, b) => b.skuCount - a.skuCount)
+      .slice(0, 4 - picks.length);
+    picks.push(...filler);
+  }
+
+  return (
+    <section>
+      <div className="flex items-center gap-4 mb-4">
+        <h2 className="font-display font-bold text-slate-800 uppercase tracking-tight text-lg">
+          Signal Disagreement View
+        </h2>
+        <div className="h-px flex-1 bg-slate-200" />
+        <span className="text-[10px] text-slate-400 uppercase tracking-widest">
+          Buzz × Marketplace × Floor
+        </span>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {picks.map((c) => (
+          <DisagreementCard
+            key={c.key}
+            cell={c}
+            selected={c.key === selectedKey}
+            onSelect={() => onSelect(c.key)}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function DisagreementCard({
+  cell,
+  selected,
+  onSelect,
+}: {
+  cell: TrendCell;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const t = TAG_STYLE[cell.dominantTag];
+  const buzzLabel =
+    cell.buzzHigh >= Math.max(cell.buzzMed, cell.buzzLow)
+      ? "High"
+      : cell.buzzLow > cell.buzzMed
+        ? "Low"
+        : "Mixed";
+  const marketLabel = cell.weightedRating
+    ? `${cell.weightedRating.toFixed(1)}★`
+    : "N/A";
+  const memoryLabel =
+    cell.dominantTag === "Perfect Alignment"
+      ? "Fast"
+      : cell.dominantTag === "Quiet Champion"
+        ? "Growth"
+        : cell.dominantTag === "Overhyped Trap"
+          ? "Stale"
+          : cell.dominantTag === "Unknown Bet"
+            ? "None"
+            : "Steady";
+  return (
+    <button
+      onClick={onSelect}
+      className={`bg-white p-4 border rounded-lg flex flex-col gap-3 text-left transition-colors ${
+        selected
+          ? "border-[color:var(--ht-navy)] ring-2 ring-[color:var(--ht-navy)]/10"
+          : "border-slate-200 hover:border-[color:var(--ht-accent)]"
+      }`}
+    >
+      <div className="flex justify-between items-start gap-2">
+        <div className="min-w-0">
+          <div className="text-xs font-bold text-slate-800 truncate">
+            {cell.mainTrend} · {cell.fabric}
+          </div>
+          <div className="text-[10px] text-slate-400 mt-0.5">
+            {cell.topShape} · {cell.uniqueBrands} brands
+          </div>
+        </div>
+        <span
+          className={`text-[9px] font-bold px-2 py-0.5 rounded uppercase tracking-wider whitespace-nowrap ${t.bg} ${t.text}`}
+        >
+          {t.label}
+        </span>
+      </div>
+      <div className="grid grid-cols-3 gap-2 text-center border-t border-slate-100 pt-3">
+        <SignalCell label="Buzz" value={buzzLabel} tone={buzzToneFor(buzzLabel)} />
+        <SignalCell label="Market" value={marketLabel} tone={marketToneFor(cell.weightedRating)} />
+        <SignalCell label="Memory" value={memoryLabel} tone={memoryToneFor(memoryLabel)} />
+      </div>
+      <p className="text-[11px] text-slate-500 leading-relaxed line-clamp-2">
+        {cell.rows.find((r) => r.notes)?.notes ?? "No floor notes recorded for this cell."}
+      </p>
+    </button>
+  );
+}
+
+function SignalCell({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: string;
+  tone: "success" | "risk" | "warning" | "muted" | "accent";
+}) {
+  const cls = {
+    success: "text-[color:var(--ht-success)]",
+    risk: "text-[color:var(--ht-risk)]",
+    warning: "text-[color:var(--ht-warning)]",
+    accent: "text-[color:var(--ht-accent)]",
+    muted: "text-slate-400",
+  }[tone];
+  return (
+    <div>
+      <div className="text-[9px] text-slate-400 uppercase tracking-widest">{label}</div>
+      <div className={`text-xs font-bold mt-0.5 ${cls}`}>{value}</div>
+    </div>
+  );
+}
+
+function buzzToneFor(b: string): "success" | "risk" | "warning" | "muted" | "accent" {
+  if (b === "High") return "success";
+  if (b === "Low") return "muted";
+  return "warning";
+}
+function marketToneFor(r: number): "success" | "risk" | "warning" | "muted" | "accent" {
+  if (!r) return "muted";
+  if (r >= 4.2) return "success";
+  if (r < 3.9) return "risk";
+  return "warning";
+}
+function memoryToneFor(m: string): "success" | "risk" | "warning" | "muted" | "accent" {
+  if (m === "Fast" || m === "Growth") return "success";
+  if (m === "Stale") return "risk";
+  if (m === "None") return "accent";
+  return "muted";
+}
+
+// ----------------- Drilldown table -----------------
+function DrilldownTable({ cell }: { cell: TrendCell }) {
+  const top = [...cell.rows]
+    .sort((a, b) => (b.ratingCount ?? 0) - (a.ratingCount ?? 0))
+    .slice(0, 8);
+  return (
+    <section className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
+      <div className="flex justify-between items-end mb-4">
+        <div>
+          <h2 className="font-display font-bold text-slate-800">
+            SKU evidence · {cell.topShape} · {cell.mainTrend} · {cell.fabric}
+          </h2>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            Top {top.length} of {cell.skuCount} SKUs in this cell, by review volume.
+          </p>
+        </div>
+        <span className="text-[10px] text-slate-400 uppercase tracking-widest">
+          Click row tag for source classification
+        </span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-[10px] uppercase tracking-widest text-slate-400 border-b border-slate-200">
+              <th className="text-left py-2 font-bold">Product</th>
+              <th className="text-left py-2 font-bold">Brand</th>
+              <th className="text-right py-2 font-bold">Price</th>
+              <th className="text-right py-2 font-bold">Rating</th>
+              <th className="text-right py-2 font-bold">Reviews</th>
+              <th className="text-left py-2 font-bold pl-3">Buzz</th>
+              <th className="text-left py-2 font-bold">Verdict</th>
+            </tr>
+          </thead>
+          <tbody>
+            {top.map((r, i) => {
+              const tag = tagRow(r);
+              const ts = TAG_STYLE[tag];
+              return (
+                <tr key={i} className="border-b border-slate-50 last:border-0 hover:bg-slate-50/60">
+                  <td className="py-2.5 max-w-md truncate text-slate-700">{r.name}</td>
+                  <td className="py-2.5 text-slate-500">{r.brand}</td>
+                  <td className="py-2.5 text-right tabular-nums text-slate-700">
+                    {r.price != null ? `₹${Math.round(r.price).toLocaleString()}` : "—"}
+                  </td>
+                  <td className="py-2.5 text-right tabular-nums text-slate-700">
+                    {r.avgRating != null ? r.avgRating.toFixed(2) : "—"}
+                  </td>
+                  <td className="py-2.5 text-right tabular-nums text-slate-500">
+                    {r.ratingCount != null ? r.ratingCount.toLocaleString() : "—"}
+                  </td>
+                  <td className="py-2.5 pl-3 text-slate-500">{r.buzz ?? "—"}</td>
+                  <td className="py-2.5">
+                    <span
+                      className={`text-[9px] font-bold px-2 py-0.5 rounded uppercase tracking-wider ${ts.bg} ${ts.text}`}
+                    >
+                      {ts.label}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+// ----------------- Decision bar -----------------
+function DecisionBar({
+  selected,
+  betSize,
+  setBetSize,
+  committed,
+  onCommit,
+}: {
+  selected: TrendCell | null;
+  betSize: "Skip" | "Test" | "Trial" | "Deep";
+  setBetSize: (b: "Skip" | "Test" | "Trial" | "Deep") => void;
+  committed?: "Skip" | "Test" | "Trial" | "Deep";
+  onCommit: () => void;
+}) {
+  return (
+    <section className="col-span-12 bg-white border border-slate-200 rounded-xl p-6 shadow-sm flex flex-col lg:flex-row gap-6 items-start lg:items-center">
+      <div className="flex-1">
+        <h3 className="font-display font-bold text-slate-800 mb-1">Commit judgment</h3>
+        <p className="text-xs text-slate-500">
+          {selected
+            ? `Logs your bet on ${selected.topShape} · ${selected.mainTrend} · ${selected.fabric}. Sample size ${selected.skuCount} SKUs across ${selected.uniqueBrands} brands.`
+            : "Select a trend cell above to commit a decision."}
+        </p>
+        {committed && (
+          <div className="mt-2 text-[11px] text-[color:var(--ht-success)] font-medium">
+            ✓ Last committed: {committed}
+          </div>
+        )}
+      </div>
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4">
+        <div className="inline-flex bg-slate-100 rounded-lg p-1">
+          {(["Skip", "Test", "Trial", "Deep"] as const).map((b) => (
+            <button
+              key={b}
+              onClick={() => setBetSize(b)}
+              className={`px-3 py-1.5 text-xs font-bold uppercase tracking-wider rounded-md transition-colors ${
+                betSize === b
+                  ? "bg-white text-[color:var(--ht-navy)] shadow-sm"
+                  : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              {b}
+            </button>
+          ))}
+        </div>
+        <button
+          onClick={onCommit}
+          disabled={!selected}
+          className="px-6 py-2.5 bg-[color:var(--ht-navy)] text-white rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-[color:var(--ht-navy)]/90 transition-colors disabled:opacity-40"
+        >
+          Commit {betSize} bet
+        </button>
+      </div>
+    </section>
+  );
+}
+
+// ----------------- Bucket Modal (clicked from KPI tile) -----------------
+function BucketModal({
+  tag,
+  rows,
+  allRows,
+  onClose,
+}: {
+  tag: Tag;
+  rows: Row[];
+  allRows: Row[];
+  onClose: () => void;
+}) {
+  const ts = TAG_STYLE[tag];
+  const sorted = [...rows].sort((a, b) => (b.ratingCount ?? 0) - (a.ratingCount ?? 0));
+
+  // Build category proxy index: topShape||mainTrend||fabric -> {wAvg, totalReviews, n}
+  const proxyIndex = useMemo(() => {
+    const m = new Map<string, { wSum: number; wDen: number; reviews: number; n: number }>();
+    for (const r of allRows) {
+      if (r.avgRating == null || r.ratingCount == null) continue;
+      const k = `${r.topShape}||${r.mainTrend}||${r.fabric}`;
+      const e = m.get(k) ?? { wSum: 0, wDen: 0, reviews: 0, n: 0 };
+      e.wSum += r.avgRating * r.ratingCount;
+      e.wDen += r.ratingCount;
+      e.reviews += r.ratingCount;
+      e.n += 1;
+      m.set(k, e);
+    }
+    return m;
+  }, [allRows]);
+  const proxyFor = (r: Row) => proxyIndex.get(`${r.topShape}||${r.mainTrend}||${r.fabric}`);
+
+  // Insight aggregates — for Unknown Bet, fall back to category proxy since direct ratings are null by definition
+  const brandCount = new Set(rows.map((r) => r.brand).filter(Boolean)).size;
+  const directReviews = rows.reduce((s, r) => s + (r.ratingCount ?? 0), 0);
+  const ratedRows = rows.filter((r) => r.avgRating != null);
+  const directAvg =
+    ratedRows.length > 0
+      ? ratedRows.reduce((s, r) => s + (r.avgRating ?? 0), 0) / ratedRows.length
+      : 0;
+  let avgRating = directAvg;
+  let totalReviews = directReviews;
+  let isProxy = false;
+  if (tag === "Unknown Bet") {
+    let wSum = 0, wDen = 0, revSum = 0;
+    for (const r of rows) {
+      const p = proxyFor(r);
+      if (!p || p.wDen === 0) continue;
+      const a = p.wSum / p.wDen;
+      wSum += a * p.reviews;
+      wDen += p.reviews;
+      revSum += p.reviews;
+    }
+    if (wDen > 0) {
+      avgRating = wSum / wDen;
+      totalReviews = revSum;
+      isProxy = true;
+    }
+  }
+
+  const pricedRows = rows.filter((r) => r.price != null);
+  const avgPrice =
+    pricedRows.length > 0
+      ? pricedRows.reduce((s, r) => s + (r.price ?? 0), 0) / pricedRows.length
+      : 0;
+
+  // Top fabrics
+  const fabricMap = new Map<string, number>();
+  for (const r of rows) if (r.fabric) fabricMap.set(r.fabric, (fabricMap.get(r.fabric) ?? 0) + 1);
+  const topFabrics = [...fabricMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+
+  // Top trends
+  const trendMap = new Map<string, number>();
+  for (const r of rows) if (r.mainTrend) trendMap.set(r.mainTrend, (trendMap.get(r.mainTrend) ?? 0) + 1);
+  const topTrends = [...trendMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+
+  const bucketBlurb: Record<Tag, string> = {
+    "Overhyped Trap": "These SKUs are riding social buzz but the marketplace is voting low. Treat as returns/markdown risk.",
+    "Quiet Champion": "Low social noise, strong ratings, real review depth. Restock window before competitors notice.",
+    "Perfect Alignment": "Social and marketplace agree. Press the bet, but watch saturation tipping.",
+    "Unknown Bet": "High buzz, no review history yet. Small controlled trials only — revisit in 4 weeks.",
+    "Illusion of Demand": "Tons of reviews, low rating. The sales mirage. Down-buy or kill.",
+    Steady: "No directional signal. Maintain core depth.",
+    Cold: "No traction across signals.",
+  };
+
+  return (
+    <div
+      className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 grid place-items-center p-6"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white w-full max-w-5xl max-h-[88vh] rounded-xl shadow-2xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className="px-6 py-5 border-b border-slate-200 flex items-start justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 mb-1">
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider ${ts.bg} ${ts.text}`}>
+                {ts.label}
+              </span>
+              <span className="text-[10px] text-slate-400 uppercase tracking-widest font-bold">
+                {rows.length.toLocaleString()} SKUs
+              </span>
+            </div>
+            <h2 className="text-xl font-display font-bold text-[color:var(--ht-navy)]">
+              {ts.label} — full list
+            </h2>
+            <p className="text-xs text-slate-500 mt-1 max-w-2xl">{bucketBlurb[tag]}</p>
+          </div>
+          <button
+            onClick={onClose}
+            className="text-slate-400 hover:text-slate-700 text-xl leading-none px-2"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </header>
+
+        {/* Insight strip */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 px-6 py-4 bg-slate-50 border-b border-slate-200">
+          <MiniStat label="Unique brands" value={brandCount.toString()} />
+          <MiniStat label={isProxy ? "Avg rating (category proxy)" : "Avg rating"} value={avgRating ? `${avgRating.toFixed(2)}★${isProxy ? "*" : ""}` : "—"} />
+          <MiniStat label={isProxy ? "Total reviews (category proxy)" : "Total reviews"} value={totalReviews.toLocaleString() + (isProxy ? "*" : "")} />
+          <MiniStat label="Avg price" value={avgPrice ? `₹${Math.round(avgPrice).toLocaleString()}` : "—"} />
+        </div>
+        {isProxy && (
+          <p className="px-6 -mt-2 pb-3 text-[10px] text-slate-500 bg-slate-50 border-b border-slate-200">
+            * Unknown Bets have no direct reviews yet (that's what defines them). These figures are weighted from sibling SKUs in the same Top Shape × Trend × Fabric cell — a directional proxy for what shoppers say about the category these bets are entering.
+          </p>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 px-6 py-4 border-b border-slate-200">
+          <MiniBars title="Top fabrics in this bucket" data={topFabrics} accent="var(--ht-navy)" />
+          <MiniBars title="Top trends in this bucket" data={topTrends} accent="var(--ht-accent)" />
+        </div>
+
+        <div className="overflow-y-auto flex-1">
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 bg-white border-b border-slate-200">
+              <tr className="text-[10px] uppercase tracking-widest text-slate-400">
+                <th className="text-left px-6 py-2 font-bold">Product</th>
+                <th className="text-left py-2 font-bold">Brand</th>
+                <th className="text-left py-2 font-bold">Trend · Fabric</th>
+                <th className="text-right py-2 font-bold">Price</th>
+                <th className="text-right py-2 font-bold">Rating</th>
+                <th className="text-right py-2 font-bold pr-6">Reviews</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((r, i) => (
+                <tr key={i} className="border-b border-slate-50 hover:bg-slate-50/60">
+                  <td className="px-6 py-2.5 max-w-xs truncate text-slate-700">{r.name}</td>
+                  <td className="py-2.5 text-slate-500">{r.brand}</td>
+                  <td className="py-2.5 text-slate-500 text-xs">
+                    {r.mainTrend} · {r.fabric}
+                  </td>
+                  <td className="py-2.5 text-right tabular-nums text-slate-700">
+                    {r.price != null ? `₹${Math.round(r.price).toLocaleString()}` : "—"}
+                  </td>
+                  <td className="py-2.5 text-right tabular-nums text-slate-700">
+                    {r.avgRating != null
+                      ? r.avgRating.toFixed(2)
+                      : (() => {
+                          const p = proxyFor(r);
+                          return p && p.wDen > 0 ? <span className="text-slate-400 italic">~{(p.wSum / p.wDen).toFixed(2)}</span> : "—";
+                        })()}
+                  </td>
+                  <td className="py-2.5 pr-6 text-right tabular-nums text-slate-500">
+                    {r.ratingCount != null
+                      ? r.ratingCount.toLocaleString()
+                      : (() => {
+                          const p = proxyFor(r);
+                          return p && p.reviews > 0 ? <span className="text-slate-400 italic">~{p.reviews.toLocaleString()}</span> : "—";
+                        })()}
+                  </td>
+                </tr>
+              ))}
+              {sorted.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-6 py-10 text-center text-sm text-slate-400">
+                    No SKUs in this bucket for the current filters.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MiniStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{label}</div>
+      <div className="text-lg font-display font-bold text-[color:var(--ht-navy)] mt-0.5">
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function MiniBars({
+  title,
+  data,
+  accent,
+}: {
+  title: string;
+  data: [string, number][];
+  accent: string;
+}) {
+  const max = Math.max(1, ...data.map((d) => d[1]));
+  return (
+    <div>
+      <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">
+        {title}
+      </div>
+      <div className="space-y-1.5">
+        {data.map(([k, v]) => (
+          <div key={k} className="flex items-center gap-3 text-xs">
+            <div className="w-32 truncate text-slate-600">{k}</div>
+            <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className="h-full rounded-full"
+                style={{ width: `${(v / max) * 100}%`, background: accent }}
+              />
+            </div>
+            <div className="w-10 text-right tabular-nums text-slate-500 font-medium">{v}</div>
+          </div>
+        ))}
+        {data.length === 0 && <div className="text-xs text-slate-400">No data</div>}
+      </div>
+    </div>
+  );
+}
+
+// ----------------- Insight Bar Charts -----------------
+function InsightCharts({
+  rows,
+  cells,
+  selectedKey,
+  onSelectCell,
+}: {
+  rows: Row[];
+  cells: TrendCell[];
+  selectedKey: string | null;
+  onSelectCell: (k: string) => void;
+}) {
+  // Chart 1: Top 10 trend cells by total reviews (demand volume), colored by dominant tag
+  const top10 = useMemo(
+    () => [...cells].sort((a, b) => b.totalRatings - a.totalRatings).slice(0, 10),
+    [cells],
+  );
+
+  // Chart 2: Fabric performance — weighted rating + review volume
+  const fabricStats = useMemo(() => {
+    const m = new Map<string, { wSum: number; wDen: number; reviews: number; skus: number }>();
+    for (const r of rows) {
+      if (!r.fabric) continue;
+      const entry = m.get(r.fabric) ?? { wSum: 0, wDen: 0, reviews: 0, skus: 0 };
+      entry.skus++;
+      if (r.avgRating != null && r.ratingCount != null) {
+        entry.wSum += r.avgRating * r.ratingCount;
+        entry.wDen += r.ratingCount;
+        entry.reviews += r.ratingCount;
+      }
+      m.set(r.fabric, entry);
+    }
+    return [...m.entries()]
+      .map(([fabric, v]) => ({
+        fabric,
+        rating: v.wDen ? v.wSum / v.wDen : 0,
+        reviews: v.reviews,
+        skus: v.skus,
+      }))
+      .filter((d) => d.reviews >= 200)
+      .sort((a, b) => b.rating - a.rating)
+      .slice(0, 8);
+  }, [rows]);
+
+  // Chart 3: Price band performance — avg rating in each ₹ bucket
+  const priceBands = useMemo(() => {
+    const buckets = [
+      { label: "₹0–999", min: 0, max: 999 },
+      { label: "₹1k–1.5k", min: 1000, max: 1499 },
+      { label: "₹1.5k–2k", min: 1500, max: 1999 },
+      { label: "₹2k–3k", min: 2000, max: 2999 },
+      { label: "₹3k–5k", min: 3000, max: 4999 },
+      { label: "₹5k+", min: 5000, max: Infinity },
+    ];
+    return buckets.map((b) => {
+      const inBand = rows.filter(
+        (r) => r.price != null && r.price >= b.min && r.price <= b.max && r.avgRating != null,
+      );
+      const reviewSum = inBand.reduce((s, r) => s + (r.ratingCount ?? 0), 0);
+      const wSum = inBand.reduce((s, r) => s + (r.avgRating ?? 0) * (r.ratingCount ?? 0), 0);
+      return {
+        label: b.label,
+        rating: reviewSum > 0 ? wSum / reviewSum : 0,
+        skus: inBand.length,
+        reviews: reviewSum,
+      };
+    });
+  }, [rows]);
+
+  // Chart 4: Bet-quality distribution per silhouette (stacked bar of tag composition)
+  const silhouetteStacks = useMemo(() => {
+    const m = new Map<string, Record<Tag, number>>();
+    for (const r of rows) {
+      if (!r.topShape) continue;
+      const t = tagRow(r);
+      const entry =
+        m.get(r.topShape) ?? {
+          "Perfect Alignment": 0,
+          "Overhyped Trap": 0,
+          "Quiet Champion": 0,
+          "Unknown Bet": 0,
+          "Illusion of Demand": 0,
+          Steady: 0,
+          Cold: 0,
+        };
+      entry[t]++;
+      m.set(r.topShape, entry);
+    }
+    return [...m.entries()]
+      .map(([shape, counts]) => {
+        const total = Object.values(counts).reduce((s, v) => s + v, 0);
+        return { shape, counts, total };
+      })
+      .filter((d) => d.total >= 20)
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 8);
+  }, [rows]);
+
+  const colorForTag = (t: Tag): string => {
+    if (t === "Perfect Alignment") return "var(--ht-success)";
+    if (t === "Overhyped Trap" || t === "Illusion of Demand") return "var(--ht-risk)";
+    if (t === "Quiet Champion") return "var(--ht-warning)";
+    if (t === "Unknown Bet") return "var(--ht-accent)";
+    return "#cbd5e1";
+  };
+
+  return (
+    <section>
+      <div className="flex items-center gap-4 mb-4">
+        <h2 className="font-display font-bold text-slate-800 uppercase tracking-tight text-lg">
+          Buyer Insights
+        </h2>
+        <div className="h-px flex-1 bg-slate-200" />
+        <span className="text-[10px] text-slate-400 uppercase tracking-widest">
+          Volume · Quality · Price · Composition
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Chart 1: Demand volume per trend cell */}
+        <ChartCard
+          title="Top 10 Trend Cells by Review Volume"
+          subtitle="Click any bar to inspect the cell. Color = current verdict."
+        >
+          <div className="space-y-2">
+            {top10.map((c) => {
+              const max = top10[0]?.totalRatings || 1;
+              const isSel = c.key === selectedKey;
+              return (
+                <button
+                  key={c.key}
+                  onClick={() => onSelectCell(c.key)}
+                  className={`w-full text-left group rounded-md px-1.5 py-1 -mx-1.5 transition-colors ${
+                    isSel ? "bg-[color:var(--ht-navy)]/5 ring-1 ring-[color:var(--ht-navy)]/20" : ""
+                  }`}
+                >
+                  <div className="flex justify-between items-center text-[11px] mb-0.5">
+                    <span className={`truncate font-medium group-hover:text-[color:var(--ht-navy)] ${isSel ? "text-[color:var(--ht-navy)]" : "text-slate-700"}`}>
+                      {isSel && <span className="mr-1">●</span>}
+                      {c.mainTrend} · {c.fabric}
+                    </span>
+                    <span className="tabular-nums text-slate-500">
+                      {c.totalRatings.toLocaleString()} · {c.weightedRating.toFixed(1)}★
+                    </span>
+                  </div>
+                  <div className="h-3 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${(c.totalRatings / max) * 100}%`,
+                        background: colorForTag(c.dominantTag),
+                        opacity: selectedKey && !isSel ? 0.55 : 1,
+                      }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+            {top10.length === 0 && (
+              <div className="text-sm text-slate-400">No data in scope.</div>
+            )}
+          </div>
+        </ChartCard>
+
+        {/* Chart 2: Fabric satisfaction */}
+        <ChartCard
+          title="Fabric Satisfaction (weighted)"
+          subtitle="Avg rating weighted by review volume. ≥200 reviews per fabric."
+        >
+          <div className="space-y-2">
+            {fabricStats.map((f) => {
+              const pct = ((f.rating - 3) / 2) * 100;
+              const tone =
+                f.rating >= 4.2
+                  ? "var(--ht-success)"
+                  : f.rating < 3.9
+                    ? "var(--ht-risk)"
+                    : "var(--ht-warning)";
+              return (
+                <div key={f.fabric}>
+                  <div className="flex justify-between items-center text-[11px] mb-0.5">
+                    <span className="text-slate-700 font-medium truncate">{f.fabric}</span>
+                    <span className="tabular-nums text-slate-500">
+                      {f.rating.toFixed(2)}★ · {f.reviews.toLocaleString()} rev
+                    </span>
+                  </div>
+                  <div className="h-3 bg-slate-100 rounded-full overflow-hidden relative">
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${Math.max(0, Math.min(100, pct))}%`, background: tone }}
+                    />
+                    {/* 4.0 reference line */}
+                    <div className="absolute top-0 bottom-0 w-px bg-slate-400/40" style={{ left: "50%" }} />
+                  </div>
+                </div>
+              );
+            })}
+            {fabricStats.length === 0 && (
+              <div className="text-sm text-slate-400">Not enough rated SKUs.</div>
+            )}
+            <div className="text-[10px] text-slate-400 pt-1">Scale: 3.0★ → 5.0★. Dashed line = 4.0★ benchmark.</div>
+          </div>
+        </ChartCard>
+
+        {/* Chart 3: Price-band performance — interactive donut */}
+        <ChartCard
+          title="Price Band vs Customer Rating"
+          subtitle="Where customers feel they got value for money. Click a slice."
+        >
+          <PriceBandDonut bands={priceBands} />
+        </ChartCard>
+
+        {/* Chart 4: Bet quality per silhouette */}
+        <ChartCard
+          title="Bet Quality by Silhouette"
+          subtitle="Share of each silhouette's SKUs by classification."
+        >
+          <div className="space-y-2">
+            {silhouetteStacks.map((s) => {
+              const order: Tag[] = [
+                "Perfect Alignment",
+                "Quiet Champion",
+                "Unknown Bet",
+                "Overhyped Trap",
+                "Illusion of Demand",
+                "Steady",
+                "Cold",
+              ];
+              return (
+                <div key={s.shape}>
+                  <div className="flex justify-between items-center text-[11px] mb-0.5">
+                    <span className="text-slate-700 font-medium truncate">{s.shape}</span>
+                    <span className="tabular-nums text-slate-500">{s.total} SKUs</span>
+                  </div>
+                  <div className="h-3 bg-slate-100 rounded-full overflow-hidden flex">
+                    {order.map((t) => {
+                      const n = s.counts[t];
+                      if (!n) return null;
+                      const pct = (n / s.total) * 100;
+                      return (
+                        <div
+                          key={t}
+                          style={{ width: `${pct}%`, background: colorForTag(t) }}
+                          title={`${t}: ${n} (${pct.toFixed(0)}%)`}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+            <div className="flex flex-wrap gap-2 pt-2 text-[10px] text-slate-500">
+              {(["Perfect Alignment", "Quiet Champion", "Unknown Bet", "Overhyped Trap"] as Tag[]).map(
+                (t) => (
+                  <span key={t} className="inline-flex items-center gap-1">
+                    <span className="size-2 rounded-full" style={{ background: colorForTag(t) }} />
+                    {t}
+                  </span>
+                ),
+              )}
+            </div>
+          </div>
+        </ChartCard>
+      </div>
+    </section>
+  );
+}
+
+type Band = { label: string; rating: number; skus: number; reviews: number };
+
+function PriceBandDonut({ bands }: { bands: Band[] }) {
+  const palette = ["#f97316", "#f59e0b", "#eab308", "#10b981", "#0ea5e9", "#8b5cf6"];
+  const active = bands.filter((b) => b.reviews > 0);
+  const totalReviews = active.reduce((s, b) => s + b.reviews, 0);
+
+  const bestIdx = useMemo(() => {
+    if (active.length === 0) return -1;
+    let best = 0;
+    let bestScore = -Infinity;
+    active.forEach((b, i) => {
+      const score = b.rating * Math.log10(1 + b.reviews);
+      if (score > bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    });
+    return best;
+  }, [active]);
+
+  const [selected, setSelected] = useState<number>(0);
+  const [hover, setHover] = useState<number | null>(null);
+  useEffect(() => {
+    if (bestIdx >= 0) setSelected(bestIdx);
+  }, [bestIdx]);
+
+  if (active.length === 0 || totalReviews === 0) {
+    return (
+      <div className="text-sm text-slate-400 px-2 py-10 text-center">
+        No priced &amp; rated SKUs in scope.
+      </div>
+    );
+  }
+
+  const cx = 110;
+  const cy = 110;
+  const rOuter = 100;
+  const rInner = 62;
+  let acc = 0;
+  const arcs = active.map((b, i) => {
+    const frac = b.reviews / totalReviews;
+    const a0 = acc * Math.PI * 2 - Math.PI / 2;
+    acc += frac;
+    const a1 = acc * Math.PI * 2 - Math.PI / 2;
+    const large = frac > 0.5 ? 1 : 0;
+    const isSel = i === selected;
+    const isHov = hover === i;
+    const r1 = isSel || isHov ? rOuter + 6 : rOuter;
+    const x0 = cx + r1 * Math.cos(a0);
+    const y0 = cy + r1 * Math.sin(a0);
+    const x1 = cx + r1 * Math.cos(a1);
+    const y1 = cy + r1 * Math.sin(a1);
+    const xi1 = cx + rInner * Math.cos(a1);
+    const yi1 = cy + rInner * Math.sin(a1);
+    const xi0 = cx + rInner * Math.cos(a0);
+    const yi0 = cy + rInner * Math.sin(a0);
+    const d = `M ${x0} ${y0} A ${r1} ${r1} 0 ${large} 1 ${x1} ${y1} L ${xi1} ${yi1} A ${rInner} ${rInner} 0 ${large} 0 ${xi0} ${yi0} Z`;
+    return { d, i };
+  });
+
+  const sel = active[selected];
+  const valueScore = sel ? sel.rating * Math.log10(1 + sel.reviews) : 0;
+  const valueVerdict =
+    sel.rating >= 4.3
+      ? "Excellent value"
+      : sel.rating >= 4.0
+        ? "Solid value"
+        : sel.rating >= 3.7
+          ? "Mixed reception"
+          : "Overpriced";
+  const verdictTone =
+    sel.rating >= 4.3
+      ? "fill-emerald-600"
+      : sel.rating >= 4.0
+        ? "fill-amber-600"
+        : sel.rating >= 3.7
+          ? "fill-orange-600"
+          : "fill-rose-600";
+
+  return (
+    <div className="flex flex-col sm:flex-row items-center gap-5">
+      <svg viewBox="0 0 220 220" className="w-[220px] h-[220px] shrink-0">
+        <defs>
+          {palette.map((c, i) => (
+            <radialGradient id={`pb-g${i}`} key={i} cx="50%" cy="50%" r="60%">
+              <stop offset="0%" stopColor={c} stopOpacity="0.95" />
+              <stop offset="100%" stopColor={c} stopOpacity="0.7" />
+            </radialGradient>
+          ))}
+        </defs>
+        {arcs.map((a) => {
+          const isSel = a.i === selected;
+          const dim = hover != null && hover !== a.i && !isSel;
+          return (
+            <path
+              key={a.i}
+              d={a.d}
+              fill={`url(#pb-g${a.i % palette.length})`}
+              stroke="#fff"
+              strokeWidth={2}
+              className="cursor-pointer transition-all"
+              style={{ opacity: dim ? 0.5 : 1 }}
+              onMouseEnter={() => setHover(a.i)}
+              onMouseLeave={() => setHover(null)}
+              onClick={() => setSelected(a.i)}
+            />
+          );
+        })}
+        <text x={cx} y={cy - 14} textAnchor="middle" className="fill-slate-400" style={{ fontSize: 9, letterSpacing: 1.2 }}>
+          {sel.label.toUpperCase()}
+        </text>
+        <text x={cx} y={cy + 10} textAnchor="middle" className="fill-slate-900" style={{ fontSize: 26, fontWeight: 700 }}>
+          {sel.rating.toFixed(2)}★
+        </text>
+        <text x={cx} y={cy + 28} textAnchor="middle" className={verdictTone} style={{ fontSize: 10, fontWeight: 600 }}>
+          {valueVerdict}
+        </text>
+      </svg>
+
+      <div className="flex-1 w-full space-y-1.5">
+        {active.map((b, i) => {
+          const sharePct = (b.reviews / totalReviews) * 100;
+          const isSel = i === selected;
+          const color = palette[i % palette.length];
+          return (
+            <button
+              key={b.label}
+              onClick={() => setSelected(i)}
+              onMouseEnter={() => setHover(i)}
+              onMouseLeave={() => setHover(null)}
+              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left transition-all ${
+                isSel ? "bg-slate-100" : "hover:bg-slate-50"
+              }`}
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ background: color, boxShadow: isSel ? `0 0 0 3px ${color}33` : undefined }}
+              />
+              <span className={`text-[11px] font-medium flex-1 ${isSel ? "text-slate-900" : "text-slate-600"}`}>
+                {b.label}
+              </span>
+              <span className="text-[10px] tabular-nums text-slate-500">{b.rating.toFixed(2)}★</span>
+              <span className="text-[10px] tabular-nums text-slate-400 w-10 text-right">{sharePct.toFixed(0)}%</span>
+            </button>
+          );
+        })}
+        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 mt-2">
+          <div>
+            <div className="text-[9px] uppercase tracking-wider text-slate-400 font-bold">SKUs</div>
+            <div className="text-sm font-semibold tabular-nums text-slate-800">{sel.skus.toLocaleString()}</div>
+          </div>
+          <div>
+            <div className="text-[9px] uppercase tracking-wider text-slate-400 font-bold">Reviews</div>
+            <div className="text-sm font-semibold tabular-nums text-slate-800">{sel.reviews.toLocaleString()}</div>
+          </div>
+          <div>
+            <div className="text-[9px] uppercase tracking-wider text-slate-400 font-bold">Value idx</div>
+            <div className="text-sm font-semibold tabular-nums text-slate-800">{valueScore.toFixed(1)}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChartCard({
+  title,
+  subtitle,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+      <div className="mb-4">
+        <h3 className="font-display font-bold text-slate-800 text-sm">{title}</h3>
+        {subtitle && <p className="text-[11px] text-slate-400 mt-0.5">{subtitle}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+// ----------------- Scope Modal (clicked from Trends / Brands / SKUs tiles) -----------------
+function ScopeModal({
+  kind,
+  rows,
+  onClose,
+}: {
+  kind: "trends" | "brands" | "skus";
+  rows: Row[];
+  onClose: () => void;
+}) {
+  const title =
+    kind === "trends" ? "Trends tracked" : kind === "brands" ? "Brands in scope" : "SKUs in scope";
+  const blurb =
+    kind === "trends"
+      ? "Every distinct Main Trend currently in scope, ranked by review volume."
+      : kind === "brands"
+        ? "Every brand currently in scope, ranked by SKU count and review depth."
+        : "Every SKU currently in scope (after sidebar filters), ranked by reviews.";
+
+  // Aggregate
+  type Agg = { key: string; skus: number; reviews: number; avg: number; brands?: number };
+  let aggList: Agg[] = [];
+  if (kind === "trends" || kind === "brands") {
+    const map = new Map<string, Row[]>();
+    for (const r of rows) {
+      const k = kind === "trends" ? r.mainTrend : r.brand;
+      if (!k) continue;
+      const arr = map.get(k);
+      if (arr) arr.push(r);
+      else map.set(k, [r]);
+    }
+    aggList = [...map.entries()]
+      .map(([k, rs]) => {
+        const reviews = rs.reduce((s, r) => s + (r.ratingCount ?? 0), 0);
+        const rated = rs.filter((r) => r.avgRating != null);
+        const avg = rated.length ? rated.reduce((s, r) => s + (r.avgRating ?? 0), 0) / rated.length : 0;
+        const brands = kind === "trends" ? new Set(rs.map((r) => r.brand).filter(Boolean)).size : undefined;
+        return { key: k, skus: rs.length, reviews, avg, brands };
+      })
+      .sort((a, b) => b.reviews - a.reviews);
+  }
+
+  const sortedSkus = kind === "skus" ? [...rows].sort((a, b) => (b.ratingCount ?? 0) - (a.ratingCount ?? 0)) : [];
+
+  return (
+    <div
+      className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 grid place-items-center p-6"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white w-full max-w-5xl max-h-[88vh] rounded-xl shadow-2xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className="px-6 py-5 border-b border-slate-200 flex items-start justify-between gap-4">
+          <div>
+            <div className="text-[10px] text-slate-400 uppercase tracking-widest font-bold mb-1">
+              {kind === "skus" ? `${rows.length.toLocaleString()} SKUs` : `${aggList.length.toLocaleString()} ${kind}`}
+            </div>
+            <h2 className="text-xl font-display font-bold text-[color:var(--ht-navy)]">{title}</h2>
+            <p className="text-xs text-slate-500 mt-1 max-w-2xl">{blurb}</p>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-700 text-xl leading-none px-2" aria-label="Close">×</button>
+        </header>
+
+        <div className="overflow-y-auto flex-1">
+          {kind === "skus" ? (
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-white border-b border-slate-200">
+                <tr className="text-[10px] uppercase tracking-widest text-slate-400">
+                  <th className="text-left px-6 py-2 font-bold">Product</th>
+                  <th className="text-left py-2 font-bold">Brand</th>
+                  <th className="text-left py-2 font-bold">Trend · Fabric</th>
+                  <th className="text-right py-2 font-bold">Price</th>
+                  <th className="text-right py-2 font-bold">Rating</th>
+                  <th className="text-right py-2 font-bold pr-6">Reviews</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedSkus.map((r, i) => (
+                  <tr key={i} className="border-b border-slate-50 hover:bg-slate-50/60">
+                    <td className="px-6 py-2.5 max-w-xs truncate text-slate-700">{r.name}</td>
+                    <td className="py-2.5 text-slate-500">{r.brand}</td>
+                    <td className="py-2.5 text-slate-500 text-xs">{r.mainTrend} · {r.fabric}</td>
+                    <td className="py-2.5 text-right tabular-nums text-slate-700">{r.price != null ? `₹${Math.round(r.price).toLocaleString()}` : "—"}</td>
+                    <td className="py-2.5 text-right tabular-nums text-slate-700">{r.avgRating != null ? r.avgRating.toFixed(2) : "—"}</td>
+                    <td className="py-2.5 pr-6 text-right tabular-nums text-slate-500">{r.ratingCount != null ? r.ratingCount.toLocaleString() : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-white border-b border-slate-200">
+                <tr className="text-[10px] uppercase tracking-widest text-slate-400">
+                  <th className="text-left px-6 py-2 font-bold">{kind === "trends" ? "Trend" : "Brand"}</th>
+                  <th className="text-right py-2 font-bold">SKUs</th>
+                  {kind === "trends" && <th className="text-right py-2 font-bold">Brands</th>}
+                  <th className="text-right py-2 font-bold">Avg rating</th>
+                  <th className="text-right py-2 font-bold pr-6">Total reviews</th>
+                </tr>
+              </thead>
+              <tbody>
+                {aggList.map((a) => (
+                  <tr key={a.key} className="border-b border-slate-50 hover:bg-slate-50/60">
+                    <td className="px-6 py-2.5 text-slate-700 font-medium">{a.key}</td>
+                    <td className="py-2.5 text-right tabular-nums text-slate-700">{a.skus.toLocaleString()}</td>
+                    {kind === "trends" && (
+                      <td className="py-2.5 text-right tabular-nums text-slate-500">{a.brands?.toLocaleString() ?? "—"}</td>
+                    )}
+                    <td className="py-2.5 text-right tabular-nums text-slate-700">{a.avg ? `${a.avg.toFixed(2)}★` : "—"}</td>
+                    <td className="py-2.5 pr-6 text-right tabular-nums text-slate-500">{a.reviews.toLocaleString()}</td>
+                  </tr>
+                ))}
+                {aggList.length === 0 && (
+                  <tr><td colSpan={kind === "trends" ? 5 : 4} className="px-6 py-10 text-center text-sm text-slate-400">Nothing matches current filters.</td></tr>
+                )}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
